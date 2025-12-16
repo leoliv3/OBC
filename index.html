@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rastreamento de Remessas (Containers) - Status e Estimativas</title>
+    <!-- Carregamento do Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Configuração do Tailwind para usar a fonte Inter -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        :root { font-family: 'Inter', sans-serif; }
+        
+        /* Estilo customizado para o ícone de navio em trânsito (simulação de movimento) */
+        .ship-in-transit {
+            animation: move-ship 4s infinite linear;
+        }
+
+        @keyframes move-ship {
+            0% { transform: translateX(0) rotate(0deg); }
+            50% { transform: translateX(10px) rotate(3deg); }
+            100% { transform: translateX(0) rotate(0deg); }
+        }
+    </style>
+</head>
+<!-- TEMA ESCURO: bg-gray-900 -->
+<body class="bg-gray-900 min-h-screen p-4 md:p-8 text-gray-100">
+
+    <header class="text-center mb-10">
+        <h1 class="text-4xl font-extrabold text-white mb-2">Status Logístico de Remessas (Consolidação/Contêineres)</h1>
+        <p class="text-xl text-gray-400">Acompanhe a consolidação dos POs na Commercial Invoice (CI) e a viagem da carga.</p>
+    </header>
+
+    <!-- NOVO QUADRANTE: POs Abertas / Em Produção -->
+    <section id="open-po-summary" class="max-w-7xl mx-auto mb-8">
+        <!-- Conteúdo injetado pelo JavaScript -->
+    </section>
+    
+    <main id="shipment-container" class="space-y-8 max-w-7xl mx-auto">
+        <!-- O conteúdo das remessas será injetado aqui pelo JavaScript -->
+        <div class="text-center py-12" id="loading-message">
+            <!-- Cor do spinner ajustada para o dark mode -->
+            <svg class="animate-spin h-8 w-8 text-blue-400 mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="mt-4 text-gray-400">Carregando dados de rastreamento de remessas...</p>
+        </div>
+    </main>
+
+    <script>
+        // Variáveis globais para simular o ambiente Canvas, se necessário
+        const __app_id = 'shipment-tracker-app';
+        const __firebase_config = '{}'; 
+        const __initial_auth_token = undefined;
+
+        // --- Mapeamento de Estágios (11 Novas Etapas) ---
+        const STAGES = [
+            { id: 1, name: "PO - Enviada", icon: "📧", description: "O Pedido de Compra foi oficialmente enviado ao fornecedor." },
+            { id: 2, name: "Em produção", icon: "🏭", description: "O fornecedor iniciou a fabricação/preparação dos produtos." },
+            // Alterado de 'Ready to Ship'
+            { id: 3, name: "Carga Consolidada (CI Emitida)", icon: "📋", description: "O fornecedor emitiu a Commercial Invoice (CI) consolidando os POs prontos para embarque." },
+            { id: 4, name: "Booking Confirmado/Solicitado", icon: "📅", description: "O agendamento do frete e o espaço no navio foram confirmados/solicitados." },
+            { id: 5, name: "No Porto (Origem)", icon: "⚓", description: "A carga chegou e está aguardando o embarque no porto de origem." },
+            { id: 6, name: "Navegando (Em Trânsito)", icon: "🚢", description: "A remessa está embarcada e navegando rumo ao destino." },
+            { id: 7, name: "Chegou! (Brasil)", icon: "📍", description: "A remessa chegou ao porto de destino no Brasil." }, 
+            { id: 8, name: "Em Desembaraço Alfandegário", icon: "🛡️", description: "Iniciado o processo de liberação aduaneira no destino." },
+            { id: 9, name: "Liberado", icon: "🔑", description: "A carga foi liberada pela alfândega e está pronta para retirada/transporte." },
+            { id: 10, name: "Em Conferência (Armazém)", icon: "🔍", description: "A carga está sendo inspecionada e conferida em nosso armazém." },
+            { id: 11, name: "Disponível para Venda/Alocação", icon: "✅", description: "A carga está liberada, conferida e pronta para ser alocada ou vendida." }
+        ];
+
+        // --- Mock Data: POs Abertas / Não Consolidadas (Estágio 1 e 2) ---
+        const MOCK_OPEN_POS = [
+            // O campo 'placedDate' foi renomeado para 'readyDate' para refletir a nova coluna
+            { id: "PO-1411", pi: "FBS1411", currentStage: 1, supplier: "LILO", item: "Componente X", quantity: 5000, units: "unid", readyDate: "2025-11-20" },
+            { id: "PO-1412", pi: "FBS1412", currentStage: 2, supplier: "LILO", item: "Bateria de Lítio", quantity: 1200, units: "unid", readyDate: "2025-11-25" },
+            { id: "PO-1413", pi: "FBS1413", currentStage: 2, supplier: "FIVE-B", item: "Microchip V2", quantity: 800, units: "unid", readyDate: "2025-12-01" },
+            { id: "PO-1414", pi: "FBS1414", currentStage: 1, supplier: "FIVE-B", item: "Carcaças Plásticas", quantity: 3000, units: "unid", readyDate: "2025-12-10" }
+        ];
+
+
+        // --- Mock Data: POs Consolidadas em Remessas (Estágio 3 a 11) ---
+        const MOCK_SHIPMENTS_DATA = [
+            {
+                shipmentId: "CI-2725", 
+                commercialInvoiceId: "FBS2725",
+                containerNumber: "FCIU9012345", 
+                supplier: "LILO", // Fornecedor da Remessa
+                name: "Remessa CI-2725 - Luvas e Equipamentos",
+                type: "20FT",
+                currentStage: 6, 
+                dates: {
+                    placed: "2024-10-01",
+                    readyToShipDate: "2024-11-20", 
+                    shipDepartureDate: "2024-11-25", 
+                    portArrivalDate: undefined, 
+                    estimatedDeparture: "2024-11-25", 
+                    estimatedArrival: "2024-12-28", 
+                    estimatedDelivery: "2025-01-15" 
+                },
+                purchaseOrders: [
+                    { id: "PO-1401", item: "Luva Tática Modelo A", quantity: 1000, units: "unid", plannedAvailability: "2025-01-10" }, 
+                    { id: "PO-1405", item: "Luva Industrial Modelo B", quantity: 500, units: "unid", plannedAvailability: "2025-01-15" }, 
+                    { id: "PO-1408", item: "Protetor de Cabeça", quantity: 100, units: "unid", plannedAvailability: "2025-01-25" }, 
+                    { id: "PO-1410", item: "Óculos de Proteção", quantity: 200, units: "unid", plannedAvailability: "2025-01-15" } 
+                ]
+            },
+            {
+                shipmentId: "CI-3000",
+                commercialInvoiceId: "FBS3000",
+                containerNumber: "BMOU7890123",
+                supplier: "FIVE-B", // Fornecedor da Remessa
+                name: "Remessa CI-3000 - Têxteis (Conferida)",
+                type: "40HC",
+                currentStage: 10, 
+                dates: {
+                    placed: "2024-11-10",
+                    readyToShipDate: "2024-11-25",
+                    shipDepartureDate: "2024-12-01",
+                    portArrivalDate: "2024-12-20", 
+                    estimatedDeparture: "2024-12-01", 
+                    estimatedArrival: "2024-12-20",
+                    estimatedDelivery: "2025-01-05"
+                },
+                purchaseOrders: [
+                    { id: "PO-1505", item: "Protetor de Cabeça", quantity: 100, units: "unid", plannedAvailability: "2025-01-15" }, 
+                    { id: "PO-1505", item: "Caneleira", quantity: 150, units: "unid", plannedAvailability: "2025-01-02" }, 
+                    { id: "PO-1501", item: "Tecido Algodão", quantity: 5000, units: "metros", plannedAvailability: "2025-01-10" }, 
+                ]
+            },
+            {
+                shipmentId: "CI-3001",
+                commercialInvoiceId: "FBS3001",
+                containerNumber: undefined, 
+                supplier: "FIVE-B", // Fornecedor da Remessa
+                name: "Remessa CI-3001 - Produção Aguardando Consolidação",
+                type: "LCL", 
+                currentStage: 3, 
+                dates: {
+                    placed: "2024-11-01",
+                    readyToShipDate: "2024-12-15",
+                    shipDepartureDate: undefined,
+                    portArrivalDate: undefined, 
+                    estimatedDeparture: "2025-01-10", 
+                    estimatedArrival: "2025-02-15",
+                    estimatedDelivery: "2025-03-01"
+                },
+                purchaseOrders: [
+                    { id: "PO-1605", item: "Peças de Reposição X", quantity: 50, units: "caixas", plannedAvailability: "2025-02-25" },
+                    { id: "PO-1606", item: "Amostras Aprovadas", quantity: 10, units: "pacotes", plannedAvailability: "2025-03-05" }
+                ]
+            }
+        ];
+
+        // --- Funções Auxiliares ---
+
+        /**
+         * Formata uma data no padrão DD/MM/AAAA.
+         * @param {string | undefined} dateStr A string da data (AAAA-MM-DD).
+         * @returns {string} A data formatada ou um traço (-).
+         */
+        function formatDate(dateStr) {
+            if (!dateStr) return '-';
+            try {
+                // Adiciona 'T00:00:00' para garantir que o fuso horário não cause deslocamento de dia
+                const date = new Date(dateStr + 'T00:00:00'); 
+                if (isNaN(date.getTime())) return '-';
+                return date.toLocaleDateString('pt-BR', { year: 'numeric', month: '2-digit', day: '2-digit' });
+            } catch (e) {
+                console.error("Erro ao formatar data:", e);
+                return '-';
+            }
+        }
+        
+        /**
+         * Calcula a data de disponibilidade (Chegada Real + 16 dias).
+         */
+        function calculateAvailability(arrivalDateStr) {
+            if (!arrivalDateStr) return '-';
+            
+            try {
+                const arrivalDate = new Date(arrivalDateStr + 'T00:00:00');
+                arrivalDate.setDate(arrivalDate.getDate() + 16);
+
+                const year = arrivalDate.getFullYear();
+                const month = String(arrivalDate.getMonth() + 1).padStart(2, '0');
+                const day = String(arrivalDate.getDate()).padStart(2, '0');
+                
+                return formatDate(`${year}-${month}-${day}`);
+            } catch(e) {
+                console.error("Erro ao calcular disponibilidade:", e);
+                return '-';
+            }
+        }
+
+        /**
+         * Determina o status de um PO comparando a data planejada CRÍTICA com a data final estimada do contêiner.
+         */
+        function getPOStatus(plannedDateStr, estimatedDeliveryDateStr) {
+            if (!plannedDateStr || !estimatedDeliveryDateStr) return { status: 'N/A', color: 'text-gray-400 bg-gray-700' };
+
+            const planned = new Date(plannedDateStr + 'T00:00:00');
+            const estimated = new Date(estimatedDeliveryDateStr + 'T00:00:00');
+
+            planned.setHours(0, 0, 0, 0);
+            estimated.setHours(0, 0, 0, 0);
+
+            const diffTime = estimated.getTime() - planned.getTime();
+            const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)); 
+
+            if (diffDays > 5) {
+                return { status: 'Delayed', color: 'text-red-400 bg-red-900/40' };
+            } else if (diffDays < -5) {
+                return { status: 'Early', color: 'text-yellow-400 bg-yellow-900/40' };
+            } else {
+                return { status: 'On Time', color: 'text-green-400 bg-green-900/40' };
+            }
+        }
+
+        /**
+         * Gera o HTML da visualização de timeline/stepper para um contêiner.
+         * @param {number} currentStageId O ID do estágio atual (1 a 11).
+         * @returns {string} O HTML da timeline.
+         */
+        function generateTimeline(currentStageId) {
+            // Ajuste de cores para o tema escuro
+            return `
+                <div class="flex justify-between items-start text-xs font-semibold mt-4 mb-2 overflow-x-auto p-2">
+                    ${STAGES.map(stage => {
+                        const isCompleted = stage.id < currentStageId;
+                        const isActive = stage.id === currentStageId;
+                        
+                        // Cores no Dark Mode
+                        const statusClass = isCompleted 
+                            ? 'bg-green-500' // Concluído
+                            : isActive 
+                                ? 'bg-blue-500 animate-pulse' // Ativo
+                                : 'bg-gray-600'; // Pendente
+                        
+                        const textClass = isActive ? 'text-blue-400 font-bold' : 'text-gray-400';
+                        
+                        const lineClass = isCompleted 
+                            ? 'bg-blue-600' // Linha concluída
+                            : 'bg-gray-700'; // Linha pendente
+
+                        // Usando min-w-[75px] para caber 11 itens com scroll horizontal
+                        return `
+                            <div class="flex flex-col items-center flex-shrink-0 min-w-[75px] max-w-[90px]">
+                                <!-- Ponto do Stepper -->
+                                <div class="w-5 h-5 ${statusClass} rounded-full flex items-center justify-center text-white shadow-md z-10">
+                                    ${isCompleted ? '✓' : stage.id}
+                                </div>
+                                <!-- Linha de Conexão -->
+                                <!-- A linha deve ser desenhada até o último item concluído -->
+                                <div class="h-1 w-full -mt-2.5 ${stage.id <= currentStageId -1 ? 'bg-blue-600' : 'bg-gray-700'}"></div>
+                                <!-- Título do Estágio -->
+                                <span class="mt-1 text-center ${textClass} text-[9px] sm:text-[10px] leading-tight">
+                                    ${stage.name.split('/').join('<br/>')}
+                                </span>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        }
+
+        // --- Funções de Renderização (Adaptadas) ---
+
+        /**
+         * NOVO: Gera o HTML para o Painel de POs Abertas (Não Consolidadas).
+         */
+        function renderOpenPOSummary() {
+            const container = document.getElementById('open-po-summary');
+            if (MOCK_OPEN_POS.length === 0) {
+                container.innerHTML = `<div class="bg-gray-800 p-4 rounded-xl shadow-lg border border-gray-700">
+                    <p class="text-center text-gray-400 text-lg">Todas as POs ativas já estão consolidadas em remessas.</p>
+                </div>`;
+                return;
+            }
+
+            // Conta quantos POs estão em cada estágio
+            const stage1Count = MOCK_OPEN_POS.filter(po => po.currentStage === 1).length;
+            const stage2Count = MOCK_OPEN_POS.filter(po => po.currentStage === 2).length;
+            const totalCount = MOCK_OPEN_POS.length;
+
+            const stage1Info = STAGES.find(s => s.id === 1);
+            const stage2Info = STAGES.find(s => s.id === 2);
+
+            const poListHtml = `
+                <div class="mt-4 border border-gray-700 rounded-lg overflow-hidden">
+                    <div class="bg-gray-700 p-3">
+                        <h4 class="text-sm font-semibold text-gray-200">Detalhe das POs Abertas (${totalCount} itens)</h4>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-700">
+                            <thead class="bg-gray-700">
+                                <tr>
+                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">ID PO / PI</th>
+                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">Fornecedor</th>
+                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">Item / Quantidade</th>
+                                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-300 uppercase tracking-wider">Estágio Atual</th>
+                                    <!-- Alterado: Data PO -> Prontidão -->
+                                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-300 uppercase tracking-wider">Prontidão</th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-gray-800 divide-y divide-gray-700">
+                                ${MOCK_OPEN_POS.map(po => `
+                                    <tr>
+                                        <td class="px-4 py-3 whitespace-nowrap text-sm font-medium text-blue-400">
+                                            ${po.id} / ${po.pi || '-'}
+                                        </td>
+                                        <td class="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-200">
+                                            ${po.supplier}
+                                        </td>
+                                        <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-100">
+                                            ${po.item} (${po.quantity.toLocaleString('pt-BR')} ${po.units})
+                                        </td>
+                                        <td class="px-4 py-3 whitespace-nowrap text-center text-sm">
+                                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${po.currentStage === 2 ? 'bg-yellow-700 text-yellow-100' : 'bg-blue-700 text-blue-100'}">
+                                                ${STAGES.find(s => s.id === po.currentStage)?.name}
+                                            </span>
+                                        </td>
+                                        <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-300 text-center">
+                                            <!-- Usando o novo campo readyDate -->
+                                            ${formatDate(po.readyDate)}
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+
+            container.innerHTML = `
+                <div class="bg-gray-800 p-6 rounded-xl shadow-xl border border-gray-700">
+                    <h3 class="text-2xl font-bold text-white mb-4 border-b border-gray-700 pb-2">POs Abertas / PIs Emitidas</h3>
+                    
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-center">
+                        <div class="p-4 rounded-lg bg-blue-900/40 border border-blue-700/50">
+                            <p class="text-4xl font-extrabold text-blue-400">${totalCount}</p>
+                            <p class="text-sm text-gray-300 mt-1">Total de Pedidos Abertos</p>
+                        </div>
+
+                        <div class="p-4 rounded-lg bg-green-900/40 border border-green-700/50">
+                            <p class="text-4xl font-extrabold text-green-400">${stage1Count}</p>
+                            <p class="text-sm text-gray-300 mt-1">${stage1Info.name}</p>
+                        </div>
+
+                        <div class="p-4 rounded-lg bg-yellow-900/40 border border-yellow-700/50">
+                            <p class="text-4xl font-extrabold text-yellow-400">${stage2Count}</p>
+                            <p class="text-sm text-gray-300 mt-1">${stage2Info.name}</p>
+                        </div>
+                    </div>
+                    
+                    ${poListHtml}
+                </div>
+            `;
+        }
+
+
+        /**
+         * Gera o HTML para a lista de Pedidos de Compra (POs) dentro do cartão da remessa.
+         */
+        function generatePOList(purchaseOrders, containerEstimatedDelivery) {
+            
+            // 1. Calcular a Data de Disponibilidade Planejada Crítica (mais tardia) para cada PO único
+            const poCriticalDates = {};
+            purchaseOrders.forEach(po => {
+                const poId = po.id;
+                const plannedDateStr = po.plannedAvailability;
+
+                if (plannedDateStr) {
+                    const currentDate = poCriticalDates[poId] ? new Date(poCriticalDates[poId] + 'T00:00:00') : null;
+                    const itemDate = new Date(plannedDateStr + 'T00:00:00');
+
+                    if (!currentDate || itemDate > currentDate) {
+                        poCriticalDates[poId] = plannedDateStr;
+                    }
+                }
+            });
+
+            // 2. Calcular o status unificado (Critical Status) para cada PO
+            const poStatusMap = {};
+            for (const poId in poCriticalDates) {
+                const criticalDateStr = poCriticalDates[poId];
+                poStatusMap[poId] = getPOStatus(criticalDateStr, containerEstimatedDelivery);
+            }
+
+            // 3. Renderizar a tabela aplicando o status unificado a todos os itens da PO
+            return `
+                <div class="mt-6 border border-gray-700 rounded-lg overflow-hidden">
+                    <div class="bg-gray-700 p-3">
+                        <h4 class="text-sm font-semibold text-gray-200">Pedidos de Compra (POs) Consolidados (${purchaseOrders.length} itens)</h4>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-700">
+                            <thead class="bg-gray-700">
+                                <tr>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">ID PO</th>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">Item / Descrição</th>
+                                    <th class="px-6 py-3 text-right text-xs font-medium text-gray-300 uppercase tracking-wider">Quantidade</th>
+                                    <th class="px-6 py-3 text-center text-xs font-medium text-gray-300 uppercase tracking-wider">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-gray-800 divide-y divide-gray-700">
+                                ${purchaseOrders.map(po => {
+                                    const statusData = poStatusMap[po.id] || { status: 'N/A', color: 'text-gray-400 bg-gray-700' };
+                                    return `
+                                        <tr>
+                                            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-blue-400">${po.id}</td>
+                                            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-100">${po.item}</td>
+                                            <td class="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-300">${po.quantity.toLocaleString('pt-BR')} ${po.units}</td>
+                                            <td class="px-6 py-4 whitespace-nowrap text-center">
+                                                <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${statusData.color}">
+                                                    ${statusData.status}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+
+        /**
+         * Gera o HTML para um único cartão de remessa.
+         */
+        function createShipmentCard(shipment) {
+            const currentStage = STAGES.find(s => s.id === shipment.currentStage);
+            
+            const iconClass = shipment.currentStage === 6 ? 'ship-in-transit' : '';
+            const statusBg = shipment.currentStage === 11 ? 'bg-green-700 text-green-100' : 'bg-blue-700 text-blue-100';
+            
+            const realArrivalDate = shipment.dates.portArrivalDate;
+            const availabilityDate = calculateAvailability(realArrivalDate);
+            
+            const poListHtml = generatePOList(shipment.purchaseOrders, shipment.dates.estimatedDelivery);
+            
+            const containerInfo = shipment.containerNumber 
+                ? `<p><strong>No. Contêiner:</strong> <span class="font-bold text-yellow-400">${shipment.containerNumber}</span></p>`
+                : `<p class="text-xs italic text-gray-500">No. Contêiner será atualizado após o Booking.</p>`;
+            
+            const supplierBgColor = shipment.supplier === 'LILO' ? 'bg-purple-900/40' : 'bg-pink-900/40';
+            const supplierTextColor = shipment.supplier === 'LILO' ? 'text-purple-300' : 'text-pink-300';
+
+
+            return `
+                <div class="bg-gray-800 rounded-xl shadow-xl hover:shadow-2xl transition-shadow duration-300 overflow-hidden border border-gray-700">
+                    <div class="p-6">
+                        <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 border-b border-gray-700 pb-4">
+                            <h2 class="text-2xl font-bold text-gray-100 mb-2 md:mb-0">${shipment.name}</h2>
+                            <div class="flex items-center space-x-2">
+                                <!-- Fornecedor em destaque -->
+                                <span class="px-3 py-1 ${supplierBgColor} ${supplierTextColor} font-semibold text-sm rounded-full whitespace-nowrap">${shipment.supplier}</span>
+                                
+                                <span class="px-3 py-1 bg-gray-700 text-gray-300 font-medium text-xs rounded-full">${shipment.type}</span>
+                                <div class="text-3xl ${iconClass}">${currentStage.icon}</div>
+                                <span class="px-4 py-1.5 ${statusBg} font-semibold text-sm rounded-full whitespace-nowrap">
+                                    ${currentStage.name}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+                            
+                            <!-- Coluna 1: ID e Referências -->
+                            <div>
+                                <h3 class="text-lg font-semibold text-blue-400 mb-2">Referências</h3>
+                                <div class="space-y-1 text-sm text-gray-300">
+                                    <p><strong>ID Remessa:</strong> <span class="font-bold">${shipment.shipmentId}</span></p>
+                                    <p><strong>No. CI:</strong> <span class="font-bold">${shipment.commercialInvoiceId}</span></p>
+                                    ${containerInfo}
+                                    <p><strong>Estágio Atual:</strong> ${currentStage.id} de ${STAGES.length}</p>
+                                </div>
+                            </div>
+
+                            <!-- Coluna 2: Datas Logísticas (Real) -->
+                            <div>
+                                <h3 class="text-lg font-semibold text-blue-400 mb-2">Datas Logísticas (Real)</h3>
+                                <div class="space-y-1 text-sm text-gray-300">
+                                    <p><strong>PO Enviada:</strong> ${formatDate(shipment.dates.placed)}</p>
+                                    <p><strong>Prontidão da Carga:</strong> ${formatDate(shipment.dates.readyToShipDate)}</p>
+                                    <p><strong>Embarque (Real):</strong> ${formatDate(shipment.dates.shipDepartureDate)}</p>
+                                    <p><strong>Chegada (Real):</strong> ${formatDate(shipment.dates.portArrivalDate)}</p>
+                                    <p class="mt-2 font-bold text-green-400">
+                                        Disponibilidade (D+16): ${availabilityDate}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <!-- Coluna 3: Estimativas (ETD/ETA) -->
+                            <div>
+                                <h3 class="text-lg font-semibold text-blue-400 mb-2">Estimativas (ETD / ETA)</h3>
+                                <div class="space-y-1 text-sm text-gray-300">
+                                    <p><strong>Est. Embarque (ETD):</strong> <span class="font-bold text-red-400">${formatDate(shipment.dates.estimatedDeparture)}</span></p>
+                                    <p><strong>Est. Chegada (ETA):</strong> <span class="font-bold text-red-400">${formatDate(shipment.dates.estimatedArrival)}</span></p>
+                                    <p><strong>Est. Entrega Final:</strong> <span class="font-bold text-red-400">${formatDate(shipment.dates.estimatedDelivery)}</span></p>
+                                    <p class="mt-2 text-xs text-gray-500 italic">As datas estimadas são dinâmicas.</p>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <h3 class="text-lg font-semibold text-blue-400 mt-6 mb-3 border-t border-gray-700 pt-4">Progresso</h3>
+                        ${generateTimeline(shipment.currentStage)}
+
+                        <!-- Lista de POs -->
+                        ${poListHtml}
+
+                    </div>
+                </div>
+            `;
+        }
+
+        /**
+         * Função principal para carregar e renderizar os dados.
+         */
+        function renderOrders() {
+            const container = document.getElementById('shipment-container');
+            const loadingMessage = document.getElementById('loading-message');
+            
+            // Simula um pequeno delay de carregamento
+            setTimeout(() => {
+                loadingMessage.style.display = 'none';
+
+                // 1. Renderiza o painel de POs abertas primeiro
+                renderOpenPOSummary();
+
+                // 2. Renderiza os cartões de remessa consolidada
+                if (MOCK_SHIPMENTS_DATA.length === 0) {
+                    container.innerHTML = '<p class="text-center text-gray-400 text-lg">Nenhuma remessa consolidada (CI) ativa para rastreamento no momento.</p>';
+                    return;
+                }
+
+                container.innerHTML = MOCK_SHIPMENTS_DATA.map(createShipmentCard).join('');
+            }, 500); 
+        }
+
+        // Inicia a renderização quando a página carrega
+        window.onload = renderOrders;
+
+    </script>
+</body>
+</html>
